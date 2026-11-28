@@ -63,3 +63,10 @@ nav{overflow-x:auto;scrollbar-width:none}nav button{white-space:nowrap;flex:none
 .pay-tag{display:inline-block;padding:1px 8px;border-radius:999px;background:#fdf3d8;color:var(--ink)}.ds-pay{margin:6px 0 0;font-weight:600;font-size:13px}.ds-pay:empty{display:none}
 .cc-pay{grid-template-columns:repeat(3,1fr);margin:0 0 20px}.cc-pay button{font-size:15px;padding:8px 4px}.cc-pay.missing button{border-color:#c23a2c;box-shadow:0 0 0 2px #c23a2c33}
 .auto-note{margin:10px 0 0;padding:10px 12px;border-radius:10px;background:#e9efe7;font-size:13px;line-height:1.5}
+/* Horaires editor */
+.hours-edit{margin-left:8px;padding:4px 10px;min-height:32px;font-size:12px}
+.hours-dialog{max-width:560px;width:calc(100% - 24px);max-height:calc(100dvh - 24px);overflow:auto;border:0;border-radius:14px;padding:22px;background:#fffaf0;color:var(--ink)}.hours-dialog::backdrop{background:#0d1a1499}
+.hours-dialog h2{margin:0 0 6px}.hours-dialog fieldset{border:1px solid #e4dac6;border-radius:10px;margin:14px 0;padding:12px 14px}.hours-dialog legend{font-weight:700;padding:0 6px}
+.hd-days{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin:6px 0 10px}.hd-days button{min-height:42px;padding:0;font-weight:700;background:#fff;color:var(--ink)}.hd-days button[aria-pressed=true]{background:var(--ink);color:#fff}
+.hd-times{display:grid;grid-template-columns:1fr 1fr;gap:10px}.hd-add{display:flex;gap:8px}.hd-closed{list-style:none;padding:0;margin:8px 0 0}.hd-closed li{display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px dashed #d9d1c0}.hd-closed li button{min-height:32px;padding:2px 10px}
+.hd-msg{margin:6px 0}#hdStatus{margin:8px 0;font-weight:600}#hdStatus.bad{color:#c23a2c}

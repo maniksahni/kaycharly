@@ -11,9 +11,12 @@
 
 import {
   sendEmail, ownerEmail, customerOrderEmail, ownerOrderEmail, feedbackEmail, menuEmail, printAlertEmail,
-  feedbackDue, parisDate, isDelivery, parisParts, parisTime,
+  feedbackDue, parisDate, isDelivery, parisParts, parisTime, useHours,
 } from './mail.js';
 import { SCHEMA } from './schema.js';
+import { faqItems } from './faq.js';
+import '../hours.js';
+const KH = globalThis.KCHours;
 
 const now = () => new Date().toISOString();
 const STATUSES = ['Nouvelle', 'En préparation', 'Prête', 'Retirée', 'Annulée'];
@@ -272,6 +275,29 @@ async function rpc(env, req, fn) {
     case 'kc_is_admin':
       return json(await isAdmin(env, req));
 
+    // Opening hours: anyone can read them (site), only the admin can change them.
+    case 'kc_get_hours':
+      return json(await getHours(env));
+    case 'kc_set_hours': {
+      await requireAdmin(env, req);
+      const hours = b.p_hours || {};
+      for (const k of ['midi', 'soir']) {
+        const s = hours[k] || {};
+        const days = Array.isArray(s.days) ? s.days : null;
+        if (!days || days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) deny(400, 'Jours invalides');
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(s.open || '') || !/^([01]\d|2[0-3]):[0-5]\d$/.test(s.close || '')) deny(400, 'Heure invalide (format 11:30)');
+        if (KH.mins(s.open) >= KH.mins(s.close)) deny(400, `${k === 'midi' ? 'Midi' : 'Soir'} : l’heure d’ouverture doit être avant l’heure de fermeture`);
+      }
+      if (KH.mins(hours.midi.close) > KH.mins(hours.soir.open) && hours.midi.days.some((d) => hours.soir.days.includes(d))) deny(400, 'Le service du midi doit finir avant celui du soir');
+      const closed = Array.isArray(hours.closed) ? hours.closed : [];
+      if (closed.length > 60 || closed.some((d) => !/^\d{4}-\d{2}-\d{2}$/.test(d))) deny(400, 'Dates de fermeture invalides');
+      if (String(hours.message || '').length > 200) deny(400, 'Message trop long (200 caractères maximum)');
+      const today = parisDate(now());
+      const clean = KH.normalize({ ...hours, closed: closed.filter((d) => d >= today) });   // past closing days are dropped
+      await setState(env, 'hours', JSON.stringify(clean));
+      return json(clean);
+    }
+
     case 'kc_place_order_with_email': {
       const name = String(b.p_name || '').trim(), email = String(b.p_email || '').trim().toLowerCase(), phone = String(b.p_phone || '');
       const address = String(b.p_address || ''), note = String(b.p_note || ''), pickup = String(b.p_pickup || ''), requestId = String(b.p_request_id || '');
@@ -376,6 +402,7 @@ async function functions(env, req, url) {
   const name = url.pathname.replace(/^\/functions\/v1\//, '');
   const body = await req.json().catch(() => deny(400, 'Requête invalide'));
   const site = siteOf(env, url);
+  useHours(await getHours(env));   // pickup times and feedback timing in the e-mails
 
   if (name === 'order-notifications') {
     const reference = String(body.reference || '').trim();
@@ -473,6 +500,9 @@ async function runMenu(env, site, body) {
 //   • change made later (afternoon, evening, night: usually tomorrow's menu) → sent the next morning at 7h30.
 // Sent only if the available « Plats du jour » differ from the last menu e-mail (off then on again sends nothing).
 const MENU_SETTLE = 3 * 60000;
+async function getHours(env) {
+  try { const r = await getState(env, 'hours'); return KH.normalize(r?.value ? JSON.parse(r.value) : null); } catch { return KH.normalize(null); }
+}
 const getState = async (env, key) => (await env.DB.prepare('SELECT value, updated_at FROM kc_state WHERE key = ?').bind(key).first()) || null;
 const setState = (env, key, value) => env.DB.prepare('INSERT INTO kc_state (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').bind(key, String(value), now()).run();
 const menuChanged = (env) => setState(env, 'menu_changed_at', now());
@@ -603,13 +633,26 @@ async function homePage(env, req) {
   // script replaces the contents of #carte, so visitors never see it twice.
   const h = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const plain = `<noscript><div class="wrap gutter"><h2>La carte de Kay Charly</h2>${[...cats].map(([name, items]) => `<h3>${h(name)}</h3><ul>${items.map((i) => `<li>${h(i.name)} — ${h(euros(i.price))}${i.description ? ' · ' + h(i.description) : ''}${i.available ? '' : ' (indisponible aujourd’hui)'}</li>`).join('')}</ul>`).join('')}<p>Commandez au 07 60 62 95 72 ou sur place, 19 rue de la Marivoise, 91750 Champcueil.</p></div></noscript>`;
+  // Opening hours (admin): given to the page's script, to Google (schema.org) and written into the FAQ.
+  const hours = await getHours(env), t = KH.text(hours);
+  const special = hours.closed.map((d) => ({ '@type': 'OpeningHoursSpecification', validFrom: d, validThrough: d, opens: '00:00', closes: '00:00' }));
+  const resto = { '@context': 'https://schema.org', '@type': 'Restaurant', '@id': SITE + '#restaurant', openingHoursSpecification: KH.schema(hours), ...(special.length ? { specialOpeningHoursSpecification: special } : {}) };
+  const faq = faqItems(t);
+  const faqLd = { '@context': 'https://schema.org', '@type': 'FAQPage', '@id': SITE + '#faq', mainEntity: faq.map(([q, a]) => ({ '@type': 'Question', name: q, acceptedAnswer: { '@type': 'Answer', text: a } })) };
+  const faqHtml = faq.map(([q, a]) => `<details class="faq-q"><summary>${h(q)}</summary><p>${h(a)}</p></details>`).join('');
   return new HTMLRewriter()
-    .on('head', { element(e) { e.append(`<script type="application/ld+json">${esc(JSON.stringify(menu))}</script>`, { html: true }); } })
+    .on('head', { element(e) {
+      e.prepend(`<script>window.KC_HOURS=${esc(JSON.stringify(hours))}</script>`, { html: true });
+      e.append(`<script type="application/ld+json">${esc(JSON.stringify(menu))}</script><script type="application/ld+json">${esc(JSON.stringify(resto))}</script><script type="application/ld+json">${esc(JSON.stringify(faqLd))}</script>`, { html: true });
+    } })
+    .on('script#faq-ld', { element(e) { e.remove(); } })
+    .on('div.faq-list', { element(e) { e.setInnerContent(faqHtml, { html: true }); } })
     .on('section#carte', { element(e) { e.append(plain, { html: true }); } })
     .transform(page);
 }
 async function llmsTxt(env) {
   const cats = await publicMenu(env);
+  const hours = await getHours(env), t = KH.text(hours);
   const lines = [
     '# Kay Charly',
     '',
@@ -619,9 +662,11 @@ async function llmsTxt(env) {
     '- Adresse : 19 rue de la Marivoise, 91750 Champcueil, France',
     '- Téléphone : 07 60 62 95 72 (aussi 01 75 29 39 98)',
     '- Commander en ligne : https://kaycharly.fr/#carte',
-    '- Midi : tous les jours, 11h30–14h (viandes, poulets, poissons + accompagnement, selon le jour)',
-    '- Soir : du mercredi au dimanche, 18h–21h (poulet-frites)',
-    '- Sandwichs : le midi, à retirer en boutique à partir de 11h30 (pas de livraison)',
+    ...(t.midi ? [`- Midi : ${t.midiDays}, ${t.midiTime} (viandes, poulets, poissons + accompagnement, selon le jour)`] : []),
+    ...(t.soir ? [`- Soir : ${t.soirDays}, ${t.soirTime} (poulet-frites)`] : []),
+    ...(hours.message ? [`- Information : ${hours.message}`] : []),
+    ...(hours.closed.length ? [`- Fermetures exceptionnelles : ${hours.closed.map((d) => d.split('-').reverse().join('/')).join(', ')}`] : []),
+    `- Sandwichs : le midi, à retirer en boutique à partir de ${t.midiOpen} (pas de livraison)`,
     '- Pâtés salés et autres : le week-end, sur commande',
     '- Livraison sans frais : commande avant 10h, livrée entre 10h et 11h30, à Champcueil, Chevannes, Mondeville, Ballancourt-sur-Essonne, Mennecy, Ormoy et Fontenay-le-Vicomte',
     '- Paiement à la remise de la commande : carte bleue, espèces ou tickets restaurant (tickets restaurant acceptés)',
@@ -632,7 +677,7 @@ async function llmsTxt(env) {
     '- Livraison ? Oui, sans frais à Champcueil, Chevannes, Mondeville, Ballancourt-sur-Essonne, Mennecy, Ormoy et Fontenay-le-Vicomte : commande avant 10h, livraison entre 10h et 11h30.',
     '- Manger sur place ? Oui, sur place ou à emporter.',
     '- Commander ? En ligne sur https://kaycharly.fr, par téléphone au 07 60 62 95 72, ou au restaurant.',
-    '- Le soir ? Poulet-frites du mercredi au dimanche, 18h–21h.',
+    ...(t.soir ? [`- Le soir ? Poulet-frites ${t.soirDays}, ${t.soirTime}.`] : []),
     '- Pâtés salés ? Le week-end, sur commande (appeler la boutique).',
     '- Restaurant antillais près de Mennecy, Ballancourt, Corbeil-Essonnes ou Évry ? Kay Charly est à Champcueil (91750), dans l’Essonne.',
     '',
@@ -678,7 +723,7 @@ async function handle(req, env) {
       // Static pages: never serve the server's own files.
       if (/^\/(worker|google-sheet|_test)\//.test(url.pathname) || /^\/(wrangler\.jsonc|README\.md|\.assetsignore)$/.test(url.pathname)) return new Response('Not found', { status: 404 });
       if (/^\/\./.test(url.pathname)) return new Response('Not found', { status: 404 });   // .dev.vars, .git…
-      if (url.pathname === '/' && (req.method === 'GET' || req.method === 'HEAD')) { await ensureSchema(env); return await homePage(env, req); }
+      if ((url.pathname === '/' || url.pathname === '/index.html') && (req.method === 'GET' || req.method === 'HEAD')) { await ensureSchema(env); return await homePage(env, req); }
       if (url.pathname === '/llms.txt') { await ensureSchema(env); return await llmsTxt(env); }
       // Short addresses people type (kaycharly.fr/admin, /avis…) go to the real page; the #hash is kept by the browser.
       const page = /^\/(admin|avis|desinscription|index)(?:\.html?)?\/?$/i.exec(url.pathname);
@@ -702,6 +747,7 @@ export default {
   async scheduled(event, env, ctx) {
     await ensureSchema(env);
     const site = (env.SITE_ORIGIN || 'https://kaycharly.fr').replace(/\/$/, '') + '/';
+    useHours(await getHours(env));
     ctx.waitUntil((async () => {
       try { console.log('feedback', JSON.stringify(await runFeedback(env, site))); } catch (e) { console.error('feedback failed', String(e)); }
       try { console.log('print alert', JSON.stringify(await runPrintAlert(env, site))); } catch (e) { console.error('print alert failed', String(e)); }

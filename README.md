@@ -48,6 +48,18 @@ Customers cannot read orders. Payment is cash at handoff. Delivery is free.
 
 The admin loads the 500 latest orders and refreshes every 15 seconds. Times and daily totals use Europe/Paris.
 
+## Opening hours (admin)
+
+Admin → « Horaires » → **« ✏️ Modifier les horaires »**. The owner can set:
+- **Midi** and **Soir:** the days (L M M J V S D) and the opening/closing times;
+- **exceptional closing days**;
+- **a short message** shown on the site (e.g. holidays).
+
+Stored in D1 (`kc_state` « hours »), saved by `rpc/kc_set_hours` (admin only, validated), read by `rpc/kc_get_hours`. `hours.js` holds the defaults and builds every text from them, so everything follows at once:
+- **Home page:** open/closed status, weekly table (« Fermé exceptionnellement » on closing days), the owner's notice, the menu notes (poulet-frites le soir, sandwichs from the midi opening), the checkout and confirmation texts.
+- **Server side:** the Worker writes the hours into the page (`window.KC_HOURS`), the Restaurant `openingHoursSpecification` (+ `specialOpeningHoursSpecification` for closing days), the FAQ (visible + FAQPage, from `worker/faq.js`) and `llms.txt`.
+- **Emails:** pickup times, the menu email, and when « Comment était votre repas ? » goes out (30 min after the end of the service).
+
 ## Dashboard shortcuts
 
 Every number at the top of the admin is clickable, and so is every box in « Aujourd'hui ». Each opens the matching list.

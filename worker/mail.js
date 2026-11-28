@@ -10,7 +10,11 @@ export const SHOP = {
   phoneLink: '+33760629572',
 };
 export const TOWNS = 'Champcueil · Chevannes · Mondeville · Ballancourt · Mennecy · Ormoy · Fontenay-le-Vicomte';
-const HOURS_PICKUP = 'Retrait en boutique aux horaires d’ouverture : midi 11 h 30 – 14 h tous les jours, soir 18 h – 21 h du mercredi au dimanche.';
+import '../hours.js';
+// Opening hours set by the owner in the admin (the Worker calls useHours() before sending).
+let OPEN = globalThis.KCHours.normalize(null);
+export function useHours(h) { OPEN = globalThis.KCHours.normalize(h); }
+const hoursPickup = () => `Retrait en boutique aux horaires d’ouverture : ${globalThis.KCHours.text(OPEN).pickup}.`;
 const HOURS_DELIVERY = 'Commande avant 10 h : livraison prévue entre 10 h et 11 h 30. Kay Charly organise directement sa tournée.';
 
 export const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -19,7 +23,7 @@ export const firstName = (n) => String(n || '').trim().split(/\s+/)[0] || '';
 // How the customer pays at handoff (orders from before the choice existed were cash).
 export const payOf = (o) => o.payment || 'Espèces';
 export const isDelivery = (o) => /livraison/i.test(o.pickup || '');
-const hoursFor = (o) => (isDelivery(o) ? HOURS_DELIVERY : HOURS_PICKUP);
+const hoursFor = (o) => (isDelivery(o) ? HOURS_DELIVERY : hoursPickup());
 
 // ---------- sending ----------
 // mail: { subject, html, text, attachment?: { name, content(base64) } }
@@ -63,9 +67,12 @@ export function feedbackDue(order) {
   const t = new Date(order.created_at).getTime(), p = parisParts(t), mins = p.h * 60 + p.mi;
   const at = (dayOffset, h, mi) => parisTime(p.y, p.m, p.d + dayOffset, h, mi);
   if (/livraison/i.test(order.pickup || '')) return mins < 600 ? at(0, 12, 0) : at(1, 12, 0);
-  if (mins < 840) return at(0, 14, 30);
-  if (p.dow >= 3 && mins < 1260) return at(0, 21, 30);   // evening service: Wednesday (3) to Sunday (7)
-  return at(1, 14, 30);
+  // Pickup: 30 minutes after the end of the service the order belongs to (opening hours from the admin).
+  const K = globalThis.KCHours, end = (k) => K.mins(OPEN[k].close) + 30, day = p.dow - 1;   // dow 1 = lundi
+  const at2 = (off, m) => at(off, Math.floor(m / 60), m % 60);
+  if (OPEN.midi.days.includes(day) && mins < K.mins(OPEN.midi.close)) return at2(0, end('midi'));
+  if (OPEN.soir.days.includes(day) && mins < K.mins(OPEN.soir.close)) return at2(0, end('soir'));
+  return at2(1, end('midi'));
 }
 
 // ---------- frames ----------
@@ -322,7 +329,7 @@ export function menuEmail(items, site, when, opts = {}) {
     <div style="padding:24px 22px;text-align:center">${button(site + '#carte', 'Commander maintenant')}
       <div style="margin:22px 0 0;padding:16px;background:#e9efe7;border-radius:12px;font-size:14px;line-height:1.6;text-align:left">
         <b>Livraison gratuite</b> : commandez avant 10h, livré entre 10h et 11h30.<br><span style="color:#4d5f56">${TOWNS}</span><br>
-        <b>À emporter</b> : midi 11h30 – 14h tous les jours, soir 18h – 21h du mercredi au dimanche.<br>Paiement à la remise : carte bleue, espèces ou <b>tickets restaurant</b>.</div></div>`, token ? unsubscribeLine(site, token) : '');
+        <b>À emporter</b> : ${globalThis.KCHours.text(OPEN).pickup}.<br>Paiement à la remise : carte bleue, espèces ou <b>tickets restaurant</b>.</div></div>`, token ? unsubscribeLine(site, token) : '');
   const text = `${label} (${day}) chez Kay Charly\n\n${items.map((i) => `• ${i.name} — ${Number(i.price) > 0 ? euros(i.price) : 'Sur appel'}`).join('\n')}\n\nCommander : ${site}#carte\nLivraison gratuite : commandez avant 10h, livré entre 10h et 11h30.\n${SHOP.phone}`;
   return { subject: `${opts.update ? '🔄' : '🍛'} ${label} chez Kay Charly · ${day}`, body, text: (note ? `Le mot de Kay Charly : ${note}\n\n` : '') + text, count: items.length };
 }
